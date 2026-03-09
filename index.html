@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dr Strange Effect</title>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"
+        crossorigin="anonymous"></script>
+
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: black;
+        }
+
+        #v_src,
+        #out {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            object-fit: cover;
+            transform: scaleX(-1);
+        }
+
+        #out {
+            z-index: 2;
+            pointer-events: none;
+        }
+
+        .darkness {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            background: rgba(10, 5, 0, 0.3);
+            mix-blend-mode: multiply;
+            pointer-events: none;
+            z-index: 5;
+        }
+
+        .fx {
+            position: absolute;
+            height: auto;
+            top: 0;
+            left: 0;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            display: none;
+            mix-blend-mode: screen;
+            z-index: 20;
+            transition: opacity 0.8s ease;
+            /* Slower and smoother fade effect */
+            opacity: 0;
+        }
+
+        /* BOTH HAND EFFECTS SAME BASE SIZE */
+        .n_fx,
+        .s_fx {
+            width: 600px;
+        }
+    </style>
+</head>
+
+<body>
+
+    <video id="v_src" autoplay playsinline></video>
+    <canvas id="out"></canvas>
+    <div class="darkness"></div>
+
+    <!-- Left Hand Videos -->
+    <video id="n_fire" class="fx n_fx" src="fire.mp4" muted autoplay loop playsinline></video>
+    <video id="n_power" class="fx n_fx" src="power.mp4" muted autoplay loop playsinline></video>
+
+    <!-- Right Hand Videos -->
+    <video id="s_fire" class="fx s_fx" src="fire.mp4" muted autoplay loop playsinline></video>
+    <video id="s_power" class="fx s_fx" src="power.mp4" muted autoplay loop playsinline></video>
+
+    <script>
+        const vElement = document.getElementById('v_src');
+        const cElement = document.getElementById('out');
+        const ctx = cElement.getContext('2d');
+
+        const effects = {
+            left: {
+                fire: document.getElementById('n_fire'),
+                power: document.getElementById('n_power')
+            },
+            right: {
+                fire: document.getElementById('s_fire'),
+                power: document.getElementById('s_power')
+            }
+        };
+
+        let wasOpen = [false, false];
+        let stateCounter = [0, 0];
+        const DELAY_THRESHOLD = 5; // Frames to wait for a state check
+
+        function checkOpen(pts) {
+            let count = 0;
+            const wrist = pts[0];
+            const tips = [8, 12, 16, 20];
+            const pips = [6, 10, 14, 18];
+            for (let i = 0; i < tips.length; i++) {
+                const tip = pts[tips[i]], pip = pts[pips[i]];
+                // Hand is open if tips are further from wrist than middle joints (pips)
+                if (Math.hypot(tip.x - wrist.x, tip.y - wrist.y) > Math.hypot(pip.x - wrist.x, pip.y - wrist.y)) count++;
+            }
+            return count >= 3;
+        }
+
+        function onResults(res) {
+            cElement.width = vElement.videoWidth;
+            cElement.height = vElement.videoHeight;
+            ctx.clearRect(0, 0, cElement.width, cElement.height);
+
+            let fL = false, fR = false;
+
+            if (res.multiHandLandmarks && res.multiHandedness) {
+                res.multiHandLandmarks.forEach((pts, i) => {
+                    const label = res.multiHandedness[i].label; // MediaPipe labels are 'Left' or 'Right' (mirrored)
+                    const isR = label === 'Right';
+                    const idx = isR ? 1 : 0;
+                    const handKey = isR ? 'right' : 'left';
+
+                    ctx.save();
+                    ctx.shadowBlur = 10;
+                    ctx.shadowColor = '#00fbff';
+                    drawConnectors(ctx, pts, HAND_CONNECTIONS, { color: '#00d4ff', lineWidth: 3 });
+                    drawLandmarks(ctx, pts, { color: '#ffffff', lineWidth: 1, radius: 2 });
+                    ctx.restore();
+
+                    const currentOpenState = checkOpen(pts);
+
+                    // Delay Logic
+                    if (currentOpenState !== wasOpen[idx]) {
+                        stateCounter[idx]++;
+                        if (stateCounter[idx] >= DELAY_THRESHOLD) {
+                            wasOpen[idx] = currentOpenState;
+                            stateCounter[idx] = 0;
+
+                            // Reset current animation context
+                            const newActive = wasOpen[idx] ? effects[handKey].fire : effects[handKey].power;
+                            newActive.currentTime = 0;
+                            newActive.play();
+                        }
+                    } else {
+                        stateCounter[idx] = 0;
+                    }
+
+                    const open = wasOpen[idx];
+                    const activeEffect = open ? effects[handKey].fire : effects[handKey].power;
+                    const inactiveEffect = open ? effects[handKey].power : effects[handKey].fire;
+
+                    // Fade out inactive, fade in active
+                    activeEffect.style.display = 'block';
+                    inactiveEffect.style.display = 'block';
+
+                    // Use requestAnimationFrame or slight timeout for CSS to catch up if display was 'none'
+                    requestAnimationFrame(() => {
+                        activeEffect.style.opacity = 1;
+                        inactiveEffect.style.opacity = 0;
+                    });
+
+                    // Set sizes
+                    activeEffect.style.width = open ? '700px' : '600px';
+                    inactiveEffect.style.width = open ? '600px' : '700px';
+
+                    // Position both effects similarly so the transition looks blended
+                    const palmPoints = [pts[0], pts[5], pts[9], pts[13], pts[17]];
+                    let tx = 0, ty = 0;
+                    palmPoints.forEach(p => { tx += p.x; ty += p.y; });
+                    tx /= palmPoints.length;
+                    ty /= palmPoints.length;
+
+                    // Position both videos to follow palm
+                    [activeEffect, inactiveEffect].forEach(v => {
+                        let v_ty = ty;
+                        // If it's the fire video (even if inactive), move it up
+                        if (v === effects[handKey].fire) {
+                            const hScale = Math.hypot(pts[0].x - pts[9].x, pts[0].y - pts[9].y);
+                            v_ty -= hScale * 0.4;
+                        }
+                        v.style.left = `${(1 - tx) * window.innerWidth}px`;
+                        v.style.top = `${v_ty * window.innerHeight}px`;
+                    });
+
+                    if (isR) fR = true;
+                    else fL = true;
+                });
+            }
+
+            // If hand is lost, fade out and eventually hide
+            if (!fL) {
+                Object.values(effects.left).forEach(v => { v.style.opacity = 0; setTimeout(() => { if (!fL) v.style.display = 'none'; }, 800); });
+            }
+            if (!fR) {
+                Object.values(effects.right).forEach(v => { v.style.opacity = 0; setTimeout(() => { if (!fR) v.style.display = 'none'; }, 800); });
+            }
+        }
+
+        const hands = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+        hands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.65,
+            minTrackingConfidence: 0.65
+        });
+        hands.onResults(onResults);
+
+        const camera = new Camera(vElement, {
+            onFrame: async () => { await hands.send({ image: vElement }); },
+            width: 1280, height: 720
+        });
+        camera.start();
+    </script>
+</body>
+
+</html>
